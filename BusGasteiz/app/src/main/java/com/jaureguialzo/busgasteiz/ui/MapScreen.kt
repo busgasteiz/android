@@ -1,14 +1,21 @@
 package com.jaureguialzo.busgasteiz.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.NearMe
 import androidx.compose.material.icons.filled.Refresh
@@ -19,12 +26,11 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -119,7 +125,6 @@ fun MapScreen(
     var selectedStop by remember { mutableStateOf<NearbyStop?>(null) }
     var showStopSheet by remember { mutableStateOf(false) }
     var selectedRoute by remember { mutableStateOf<RouteDisplayData?>(null) }
-    val bottomSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     // Evita que una actualización del radio iniciada desde el zoom del mapa dispare
     // la animación de cámara en LaunchedEffect(searchRadius).
     var syncingRadiusFromCamera by remember { mutableStateOf(false) }
@@ -280,13 +285,13 @@ fun MapScreen(
                 properties = MapProperties(isMyLocationEnabled = location != null),
                 uiSettings = MapUiSettings(myLocationButtonEnabled = false),
                 onMapLoaded = { recompute() },
-                onMapClick = { selectedRoute = null }
+                onMapClick = { showStopSheet = false }
             ) {
                 // Polilíneas del recorrido de la línea seleccionada
                 selectedRoute?.let { routeDisplay ->
                     if (routeDisplay.polylineBefore.isNotEmpty()) {
                         val greyColor = if (isDark) Color(0xFFA8A8A8) else Color(0xB3808080)
-                        Polyline(points = routeDisplay.polylineBefore, color = greyColor, width = 8f)
+                        Polyline(points = routeDisplay.polylineBefore, color = greyColor, width = 12f)
                     }
                     if (routeDisplay.polylineAfter.isNotEmpty()) {
                         val routeColor = try {
@@ -294,7 +299,7 @@ fun MapScreen(
                             val c = android.graphics.Color.parseColor("#$hex")
                             Color(c)
                         } catch (_: Exception) { Color(0xFF666666) }
-                        Polyline(points = routeDisplay.polylineAfter, color = routeColor, width = 8f)
+                        Polyline(points = routeDisplay.polylineAfter, color = routeColor, width = 12f)
                     }
                 }
 
@@ -364,48 +369,57 @@ fun MapScreen(
                 }
                 is DataRepository.LoadState.Ready -> {}
             }
-        }
-    }
 
-    // Bottom sheet de detalle de parada al pulsar marcador
-    if (showStopSheet) {
-        selectedStop?.let { nearby ->
-            ModalBottomSheet(
-                onDismissRequest = { showStopSheet = false },
-                sheetState = bottomSheetState
+            // Sheet de detalle de parada: overlay no modal para que el mapa siga siendo interactivo
+            AnimatedVisibility(
+                visible = showStopSheet && selectedStop != null,
+                modifier = Modifier.align(Alignment.BottomCenter),
+                enter = slideInVertically { it },
+                exit = slideOutVertically { it }
             ) {
-                Column(modifier = Modifier.padding(bottom = 32.dp)) {
-                    StopDetailContent(
-                        stop = nearby.stop,
-                        distance = nearby.distance,
-                        dataRepository = dataRepository,
-                        favoritesRepository = favoritesRepository,
-                        navController = navController,
-                        onClose = { showStopSheet = false },
-                        onRouteSelected = { routeShortName, routeColor ->
-                            val gtfs = dataRepository.gtfsData.value
-                            if (gtfs != null) {
-                                val refLat = location?.latitude ?: LocationRepository.VITORIA_LAT
-                                val refLon = location?.longitude ?: LocationRepository.VITORIA_LON
-                                scope.launch {
-                                    val routeDisplay = withContext(Dispatchers.Default) {
-                                        buildRouteDisplay(
-                                            routeShortName = routeShortName,
-                                            routeColor = routeColor,
-                                            selectedStopId = nearby.stop.id,
-                                            refLat = refLat,
-                                            refLon = refLon,
-                                            gtfsData = gtfs,
-                                            activeStopIds = dataRepository.activeStopIds.value,
-                                            alerts = dataRepository.serviceAlerts.value
-                                        )
+                selectedStop?.let { nearby ->
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .fillMaxHeight(0.55f),
+                        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+                        tonalElevation = 3.dp,
+                        shadowElevation = 8.dp
+                    ) {
+                        Column(modifier = Modifier.navigationBarsPadding()) {
+                            StopDetailContent(
+                                stop = nearby.stop,
+                                distance = nearby.distance,
+                                dataRepository = dataRepository,
+                                favoritesRepository = favoritesRepository,
+                                navController = navController,
+                                onClose = { showStopSheet = false },
+                                onRouteSelected = { routeShortName, routeColor ->
+                                    val gtfs = dataRepository.gtfsData.value
+                                    if (gtfs != null) {
+                                        val refLat = location?.latitude ?: LocationRepository.VITORIA_LAT
+                                        val refLon = location?.longitude ?: LocationRepository.VITORIA_LON
+                                        scope.launch {
+                                            val routeDisplay = withContext(Dispatchers.Default) {
+                                                buildRouteDisplay(
+                                                    routeShortName = routeShortName,
+                                                    routeColor = routeColor,
+                                                    selectedStopId = nearby.stop.id,
+                                                    refLat = refLat,
+                                                    refLon = refLon,
+                                                    gtfsData = gtfs,
+                                                    activeStopIds = dataRepository.activeStopIds.value,
+                                                    alerts = dataRepository.serviceAlerts.value
+                                                )
+                                            }
+                                            selectedRoute = routeDisplay
+                                            showStopSheet = false
+                                        }
                                     }
-                                    selectedRoute = routeDisplay
-                                    showStopSheet = false
                                 }
-                            }
+                            )
                         }
-                    )
+                    }
                 }
             }
         }
