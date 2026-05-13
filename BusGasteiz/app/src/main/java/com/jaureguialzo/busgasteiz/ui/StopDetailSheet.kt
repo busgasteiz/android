@@ -71,12 +71,12 @@ fun StopDetailContent(
     val favoriteStopIds by favoritesRepository.favoriteStopIds.collectAsState()
     val isFavorite = favoriteStopIds.contains(stop.id)
 
-    val arrivals = remember { mutableStateListOf<UpcomingArrival>() }
-    val nextArrivals = remember { mutableStateListOf<UpcomingArrival>() }
+    val arrivals = remember(stop.id) { mutableStateListOf<UpcomingArrival>() }
+    val nextArrivals = remember(stop.id) { mutableStateListOf<UpcomingArrival>() }
     val scope = rememberCoroutineScope()
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
 
-    // Recompute al cambiar versión de datos
+    // Recompute al cambiar versión de datos o al cambiar la parada
     fun recompute() {
         val gtfs = dataRepository.gtfsData.value ?: return
         val delays = dataRepository.tripDelays.value
@@ -95,7 +95,7 @@ fun StopDetailContent(
         }
     }
 
-    LaunchedEffect(version) { recompute() }
+    LaunchedEffect(stop.id, version) { recompute() }
 
     // Actualizar reloj cada 30 segundos
     LaunchedEffect(Unit) {

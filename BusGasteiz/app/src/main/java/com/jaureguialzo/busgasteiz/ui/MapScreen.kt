@@ -413,7 +413,6 @@ fun MapScreen(
                                                 )
                                             }
                                             selectedRoute = routeDisplay
-                                            showStopSheet = false
                                         }
                                     }
                                 }
