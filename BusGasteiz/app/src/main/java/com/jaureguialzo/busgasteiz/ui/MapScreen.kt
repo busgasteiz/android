@@ -1,6 +1,7 @@
 package com.jaureguialzo.busgasteiz.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -36,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
@@ -48,12 +50,15 @@ import com.google.maps.android.compose.MapProperties
 import com.google.maps.android.compose.MapUiSettings
 import com.google.maps.android.compose.MarkerComposable
 import com.google.maps.android.compose.MarkerState
+import com.google.maps.android.compose.Polyline
 import com.google.maps.android.compose.rememberCameraPositionState
 import com.jaureguialzo.busgasteiz.R
 import com.jaureguialzo.busgasteiz.data.DataRepository
 import com.jaureguialzo.busgasteiz.data.FavoritesRepository
 import com.jaureguialzo.busgasteiz.data.LocationRepository
 import com.jaureguialzo.busgasteiz.data.NearbyStop
+import com.jaureguialzo.busgasteiz.data.RouteDisplayData
+import com.jaureguialzo.busgasteiz.data.buildRouteDisplay
 import com.jaureguialzo.busgasteiz.data.computeStopsInBounds
 import com.jaureguialzo.busgasteiz.settings.AppSettings
 import com.jaureguialzo.busgasteiz.ui.components.StopIcon
@@ -113,6 +118,7 @@ fun MapScreen(
 
     var selectedStop by remember { mutableStateOf<NearbyStop?>(null) }
     var showStopSheet by remember { mutableStateOf(false) }
+    var selectedRoute by remember { mutableStateOf<RouteDisplayData?>(null) }
     val bottomSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     // Evita que una actualización del radio iniciada desde el zoom del mapa dispare
     // la animación de cámara en LaunchedEffect(searchRadius).
@@ -267,14 +273,35 @@ fun MapScreen(
         }
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+            val isDark = isSystemInDarkTheme()
             GoogleMap(
                 modifier = Modifier.fillMaxSize(),
                 cameraPositionState = cameraPositionState,
                 properties = MapProperties(isMyLocationEnabled = location != null),
                 uiSettings = MapUiSettings(myLocationButtonEnabled = false),
-                onMapLoaded = { recompute() }
+                onMapLoaded = { recompute() },
+                onMapClick = { selectedRoute = null }
             ) {
-                mapStops.forEach { nearby ->
+                // Polilíneas del recorrido de la línea seleccionada
+                selectedRoute?.let { routeDisplay ->
+                    if (routeDisplay.polylineBefore.isNotEmpty()) {
+                        val greyColor = if (isDark) Color(0xFFA8A8A8) else Color(0xB3808080)
+                        Polyline(points = routeDisplay.polylineBefore, color = greyColor, width = 8f)
+                    }
+                    if (routeDisplay.polylineAfter.isNotEmpty()) {
+                        val routeColor = try {
+                            val hex = routeDisplay.routeColor.ifEmpty { "666666" }
+                            val c = android.graphics.Color.parseColor("#$hex")
+                            Color(c)
+                        } catch (_: Exception) { Color(0xFF666666) }
+                        Polyline(points = routeDisplay.polylineAfter, color = routeColor, width = 8f)
+                    }
+                }
+
+                // Marcadores: mostrar solo paradas de la línea cuando hay una seleccionada
+                val routeStopIds = selectedRoute?.stops?.map { it.stop.id }?.toSet()
+                val displayedStops = if (routeStopIds != null) mapStops.filter { it.stop.id in routeStopIds } else mapStops
+                displayedStops.forEach { nearby ->
                     MarkerComposable(
                         keys = arrayOf<Any>(nearby.stop.id, nearby.hasArrivals, nearby.hasAlert),
                         state = MarkerState(position = LatLng(nearby.stop.lat, nearby.stop.lon)),
@@ -282,6 +309,7 @@ fun MapScreen(
                         snippet = distanceLabel(nearby.distance),
                         anchor = Offset(0.5f, 0.5f),
                         onClick = { _ ->
+                            selectedRoute = null
                             selectedStop = nearby
                             showStopSheet = true
                             true
@@ -353,7 +381,30 @@ fun MapScreen(
                         dataRepository = dataRepository,
                         favoritesRepository = favoritesRepository,
                         navController = navController,
-                        onClose = { showStopSheet = false }
+                        onClose = { showStopSheet = false },
+                        onRouteSelected = { routeShortName, routeColor ->
+                            val gtfs = dataRepository.gtfsData.value
+                            if (gtfs != null) {
+                                val refLat = location?.latitude ?: LocationRepository.VITORIA_LAT
+                                val refLon = location?.longitude ?: LocationRepository.VITORIA_LON
+                                scope.launch {
+                                    val routeDisplay = withContext(Dispatchers.Default) {
+                                        buildRouteDisplay(
+                                            routeShortName = routeShortName,
+                                            routeColor = routeColor,
+                                            selectedStopId = nearby.stop.id,
+                                            refLat = refLat,
+                                            refLon = refLon,
+                                            gtfsData = gtfs,
+                                            activeStopIds = dataRepository.activeStopIds.value,
+                                            alerts = dataRepository.serviceAlerts.value
+                                        )
+                                    }
+                                    selectedRoute = routeDisplay
+                                    showStopSheet = false
+                                }
+                            }
+                        }
                     )
                 }
             }

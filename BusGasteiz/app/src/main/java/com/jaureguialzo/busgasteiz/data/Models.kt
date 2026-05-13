@@ -44,7 +44,10 @@ data class TripInfo(
     val id: String,
     val routeId: String,
     val headsign: String,
-    val serviceId: String
+    val serviceId: String,
+    val shapeId: String = "",
+    /// direction_id del feed GTFS: 0 = sentido de ida, 1 = sentido de vuelta, -1 = no disponible.
+    val directionId: Int = -1
 )
 
 data class RouteInfo(
@@ -60,6 +63,12 @@ data class StopTimeEntry(
     val arrivalSecs: Int
 )
 
+/// Punto geográfico (lat/lon) — usado para shapes GTFS y polilíneas.
+data class GeoPoint(val lat: Double, val lon: Double)
+
+/// Parada perteneciente a un viaje, ordenada por secuencia.
+data class OrderedStop(val stopId: String, val seq: Int)
+
 // MARK: - Datos GTFS agregados
 
 data class GtfsData(
@@ -69,7 +78,11 @@ data class GtfsData(
     /// stop_id → lista de horarios
     val stopArrivals: MutableMap<String, MutableList<StopTimeEntry>> = mutableMapOf(),
     /// date (yyyyMMdd) → Set<service_id>
-    val activeDates: MutableMap<String, MutableSet<String>> = mutableMapOf()
+    val activeDates: MutableMap<String, MutableSet<String>> = mutableMapOf(),
+    /// shape_id → puntos ordenados por shape_pt_sequence
+    val shapes: MutableMap<String, MutableList<GeoPoint>> = mutableMapOf(),
+    /// trip_id → paradas ordenadas por stop_sequence
+    val tripStopSequence: MutableMap<String, MutableList<OrderedStop>> = mutableMapOf()
 )
 
 // MARK: - Tiempo real
@@ -135,3 +148,16 @@ data class NearbyStop(
 ) {
     val id: String get() = stop.id
 }
+
+// MARK: - Resultado de visualización de recorrido en el mapa
+
+data class RouteDisplayData(
+    val routeShortName: String,
+    val routeColor: String,
+    /// Paradas que pertenecen a la línea (para mostrar en el mapa).
+    val stops: List<NearbyStop>,
+    /// Tramo ya recorrido hasta la parada seleccionada (se dibuja en gris).
+    val polylineBefore: List<com.google.android.gms.maps.model.LatLng>,
+    /// Tramo restante desde la parada seleccionada (se dibuja en el color de la línea).
+    val polylineAfter: List<com.google.android.gms.maps.model.LatLng>
+)

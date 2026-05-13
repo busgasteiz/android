@@ -131,7 +131,9 @@ fun loadGtfs(folder: File): GtfsData {
             id = id,
             routeId = get(row, idx(headers, "route_id")),
             headsign = get(row, idx(headers, "trip_headsign")),
-            serviceId = get(row, idx(headers, "service_id"))
+            serviceId = get(row, idx(headers, "service_id")),
+            shapeId = get(row, idx(headers, "shape_id")),
+            directionId = get(row, idx(headers, "direction_id")).toIntOrNull() ?: -1
         )
     }
 
@@ -170,21 +172,37 @@ fun loadGtfs(folder: File): GtfsData {
         g.activeDates.getOrPut(date) { mutableSetOf() }.add(svcId)
     }
 
-    // stop_times.txt — índice por stop_id
+    // shapes.txt — polilíneas del recorrido de cada viaje
+    val rawShapes = mutableMapOf<String, MutableList<Triple<Int, Double, Double>>>()
+    readCsvFile(File(folder, "shapes.txt")) { headers, row ->
+        val shapeId = get(row, idx(headers, "shape_id")); if (shapeId.isEmpty()) return@readCsvFile
+        val seq = get(row, idx(headers, "shape_pt_sequence")).toIntOrNull() ?: return@readCsvFile
+        val lat = get(row, idx(headers, "shape_pt_lat")).toDoubleOrNull() ?: return@readCsvFile
+        val lon = get(row, idx(headers, "shape_pt_lon")).toDoubleOrNull() ?: return@readCsvFile
+        rawShapes.getOrPut(shapeId) { mutableListOf() }.add(Triple(seq, lat, lon))
+    }
+    for ((shapeId, pts) in rawShapes) {
+        g.shapes[shapeId] = pts.sortedBy { it.first }.map { GeoPoint(it.second, it.third) }.toMutableList()
+    }
+
+    // stop_times.txt — índice por stop_id y secuencia por trip_id
     readCsvFile(File(folder, "stop_times.txt")) { headers, row ->
         val tid = get(row, idx(headers, "trip_id"))
         val sid = get(row, idx(headers, "stop_id"))
         if (tid.isEmpty() || sid.isEmpty()) return@readCsvFile
+        val seq = get(row, idx(headers, "stop_sequence")).toIntOrNull() ?: 0
+        g.tripStopSequence.getOrPut(tid) { mutableListOf() }.add(OrderedStop(sid, seq))
         var secs = parseSecs(get(row, idx(headers, "arrival_time")))
         if (secs < 0) secs = parseSecs(get(row, idx(headers, "departure_time")))
         if (secs < 0) return@readCsvFile
         val entry = StopTimeEntry(
             tripId = tid,
-            stopSequence = get(row, idx(headers, "stop_sequence")).toIntOrNull() ?: 0,
+            stopSequence = seq,
             arrivalSecs = secs
         )
         g.stopArrivals.getOrPut(sid) { mutableListOf() }.add(entry)
     }
+    for (key in g.tripStopSequence.keys) { g.tripStopSequence[key]?.sortBy { it.seq } }
 
     return g
 }
@@ -267,7 +285,9 @@ fun loadEuskoTranGtfs(folder: File): GtfsData {
                 id = id,
                 routeId = routeId,
                 headsign = get(row, idx(headers, "trip_headsign")),
-                serviceId = get(row, idx(headers, "service_id"))
+                serviceId = get(row, idx(headers, "service_id")),
+                shapeId = get(row, idx(headers, "shape_id")),
+                directionId = get(row, idx(headers, "direction_id")).toIntOrNull() ?: -1
             )
         }
     }
@@ -297,16 +317,36 @@ fun loadEuskoTranGtfs(folder: File): GtfsData {
         if (tid.isEmpty() || quayId.isEmpty() || !tramTripIds.contains(tid)) return@readCsvFile
         // Resolver al StopPlace padre para agrupar andenes del mismo apeadero
         val sid = quayToStopPlace[quayId] ?: quayId
+        val seq = get(row, idx(headers, "stop_sequence")).toIntOrNull() ?: 0
+        g.tripStopSequence.getOrPut(tid) { mutableListOf() }.add(OrderedStop(sid, seq))
         var secs = parseSecs(get(row, idx(headers, "arrival_time")))
         if (secs < 0) secs = parseSecs(get(row, idx(headers, "departure_time")))
         if (secs < 0) return@readCsvFile
         g.stopArrivals.getOrPut(sid) { mutableListOf() }.add(
             StopTimeEntry(
                 tripId = tid,
-                stopSequence = get(row, idx(headers, "stop_sequence")).toIntOrNull() ?: 0,
+                stopSequence = seq,
                 arrivalSecs = secs
             )
         )
+    }
+    for (key in g.tripStopSequence.keys) { g.tripStopSequence[key]?.sortBy { it.seq } }
+
+    // 3b. shapes.txt — cargar solo las shapes de los viajes de tranvía
+    val tramShapeIds = tramTripIds.mapNotNull { g.trips[it]?.shapeId?.ifEmpty { null } }.toSet()
+    if (tramShapeIds.isNotEmpty()) {
+        val rawShapes = mutableMapOf<String, MutableList<Triple<Int, Double, Double>>>()
+        readCsvFile(File(folder, "shapes.txt")) { headers, row ->
+            val shapeId = get(row, idx(headers, "shape_id"))
+            if (shapeId.isEmpty() || !tramShapeIds.contains(shapeId)) return@readCsvFile
+            val seq = get(row, idx(headers, "shape_pt_sequence")).toIntOrNull() ?: return@readCsvFile
+            val lat = get(row, idx(headers, "shape_pt_lat")).toDoubleOrNull() ?: return@readCsvFile
+            val lon = get(row, idx(headers, "shape_pt_lon")).toDoubleOrNull() ?: return@readCsvFile
+            rawShapes.getOrPut(shapeId) { mutableListOf() }.add(Triple(seq, lat, lon))
+        }
+        for ((shapeId, pts) in rawShapes) {
+            g.shapes[shapeId] = pts.sortedBy { it.first }.map { GeoPoint(it.second, it.third) }.toMutableList()
+        }
     }
 
     // 4. stops — crear una entrada por StopPlace que tenga stop_times
@@ -890,6 +930,322 @@ fun variantSuffix(routeId: String, headsign: String): String? {
         }
     }
     return null
+}
+
+// MARK: - Visualización de recorrido de línea en el mapa
+
+private fun GeoPoint.toLatLng() = com.google.android.gms.maps.model.LatLng(lat, lon)
+
+/// Construye los datos necesarios para mostrar el recorrido de una línea en el mapa.
+fun buildRouteDisplay(
+    routeShortName: String,
+    routeColor: String,
+    selectedStopId: String,
+    refLat: Double,
+    refLon: Double,
+    gtfsData: GtfsData,
+    activeStopIds: Set<String>,
+    alerts: ServiceAlerts
+): RouteDisplayData {
+    var matchingTripIds = mutableListOf<String>()
+    var allRouteStopIds = mutableSetOf<String>()
+
+    for ((tripId, trip) in gtfsData.trips) {
+        val route = gtfsData.routes[trip.routeId] ?: continue
+        val suffix = variantSuffix(trip.routeId, trip.headsign)
+        val displayName = route.shortName + (suffix ?: "")
+        if (displayName != routeShortName) continue
+        matchingTripIds.add(tripId)
+        for (ordered in gtfsData.tripStopSequence[tripId] ?: emptyList()) {
+            allRouteStopIds.add(ordered.stopId)
+        }
+    }
+
+    // Deduplica los viajes por shape_id (si existe) o por par (primera parada, última parada).
+    val seenKeys = mutableSetOf<String>()
+    val uniqueTripIds = mutableListOf<String>()
+    for (tripId in matchingTripIds) {
+        val shapeId = gtfsData.trips[tripId]?.shapeId ?: ""
+        val key = if (shapeId.isNotEmpty()) {
+            "s:$shapeId"
+        } else {
+            val seq = gtfsData.tripStopSequence[tripId] ?: emptyList()
+            "e:${seq.firstOrNull()?.stopId ?: ""}:${seq.lastOrNull()?.stopId ?: ""}"
+        }
+        if (seenKeys.add(key)) uniqueTripIds.add(tripId)
+    }
+
+    // Elige el viaje canónico: el que pasa por la parada seleccionada y tiene más paradas.
+    var canonicalTripId: String? = null
+    var bestCount = 0
+    for (tripId in uniqueTripIds) {
+        val stops = gtfsData.tripStopSequence[tripId] ?: emptyList()
+        if (stops.none { it.stopId == selectedStopId }) continue
+        if (stops.size > bestCount) { bestCount = stops.size; canonicalTripId = tripId }
+    }
+
+    var polylineBefore = emptyList<com.google.android.gms.maps.model.LatLng>()
+    var polylineAfter  = emptyList<com.google.android.gms.maps.model.LatLng>()
+
+    val canonical = canonicalTripId
+    if (canonical != null) {
+        val others = uniqueTripIds.filter { it != canonical }
+        val circular = isRouteCircular(canonical, others, gtfsData)
+
+        val (before, after) = routePolylines(canonical, others, circular, selectedStopId, gtfsData)
+        polylineBefore = before
+        polylineAfter  = after
+
+        if (!circular) {
+            allRouteStopIds = (gtfsData.tripStopSequence[canonical] ?: emptyList())
+                .map { it.stopId }.toMutableSet()
+        }
+    }
+
+    val stops: List<NearbyStop> = allRouteStopIds.mapNotNull { stopId ->
+        val stop = gtfsData.stops[stopId] ?: return@mapNotNull null
+        val d = haversine(refLat, refLon, stop.lat, stop.lon)
+        val routeTags = routesForStop(stopId, gtfsData, alerts)
+        val hasAlert = alerts.stopIds.contains(stopId) || routeTags.any { it.hasAlert }
+        NearbyStop(stop = stop, distance = d,
+                   hasArrivals = activeStopIds.contains(stopId),
+                   routes = routeTags, hasAlert = hasAlert)
+    }
+
+    return RouteDisplayData(routeShortName, routeColor, stops, polylineBefore, polylineAfter)
+}
+
+private fun routePolylines(
+    canonicalTripId: String,
+    otherTripIds: List<String>,
+    isCircular: Boolean,
+    selectedStopId: String,
+    gtfsData: GtfsData
+): Pair<List<com.google.android.gms.maps.model.LatLng>, List<com.google.android.gms.maps.model.LatLng>> {
+    if (otherTripIds.isEmpty() || !isCircular) {
+        return splitTripAtStop(canonicalTripId, selectedStopId, gtfsData)
+    }
+
+    // Ruta circular: encadenar todos los tramos y dividir en gris/color.
+    val fullLoop = chainedPolyline(canonicalTripId, otherTripIds, gtfsData)
+    val selStop = gtfsData.stops[selectedStopId] ?: return Pair(fullLoop, emptyList())
+    val selStopPt = GeoPoint(selStop.lat, selStop.lon).toLatLng()
+
+    val loopStopIds = chainedStopIdSequence(canonicalTripId, otherTripIds, gtfsData)
+    val totalStops = loopStopIds.size
+
+    val selStopIdx = loopStopIds.indexOf(selectedStopId)
+    if (selStopIdx < 0 || totalStops <= 1) {
+        return splitShapeAtStop(fullLoop, selStop.lat, selStop.lon)
+    }
+
+    val greyCount = maxOf(1, totalStops / 2)
+    val greyStopRawIdx = selStopIdx - greyCount
+    val greyStopIdx = ((greyStopRawIdx % totalStops) + totalStops) % totalStops
+    val greyStopInfo = gtfsData.stops[loopStopIds[greyStopIdx]]
+        ?: return splitShapeAtStop(fullLoop, selStop.lat, selStop.lon)
+    val greyStartPt = GeoPoint(greyStopInfo.lat, greyStopInfo.lon).toLatLng()
+
+    val splitIdx = fullLoop.indices.minByOrNull {
+        haversine(fullLoop[it].latitude, fullLoop[it].longitude, selStop.lat, selStop.lon)
+    } ?: 0
+    val greyIdx = fullLoop.indices.minByOrNull {
+        haversine(fullLoop[it].latitude, fullLoop[it].longitude, greyStopInfo.lat, greyStopInfo.lon)
+    } ?: 0
+
+    return if (greyIdx <= splitIdx) {
+        val grey = listOf(greyStartPt) + fullLoop.subList(greyIdx + 1, splitIdx + 1) + listOf(selStopPt)
+        var color = mutableListOf(selStopPt)
+        if (splitIdx + 1 < fullLoop.size) color.addAll(fullLoop.subList(splitIdx + 1, fullLoop.size))
+        if (greyIdx > 0) color.addAll(fullLoop.subList(0, greyIdx))
+        color.add(greyStartPt)
+        Pair(grey, color)
+    } else {
+        var grey = mutableListOf(greyStartPt)
+        if (greyIdx + 1 < fullLoop.size) grey.addAll(fullLoop.subList(greyIdx + 1, fullLoop.size))
+        grey.addAll(fullLoop.subList(0, splitIdx + 1))
+        grey.add(selStopPt)
+        val colorMid = if (splitIdx + 1 < greyIdx) fullLoop.subList(splitIdx + 1, greyIdx) else emptyList()
+        val color = listOf(selStopPt) + colorMid + listOf(greyStartPt)
+        Pair(grey, color)
+    }
+}
+
+private fun isRouteCircular(
+    canonicalTripId: String,
+    otherTripIds: List<String>,
+    gtfsData: GtfsData
+): Boolean {
+    if (otherTripIds.isEmpty()) return false
+
+    val allIds = listOf(canonicalTripId) + otherTripIds
+    val dirIds = allIds.mapNotNull { gtfsData.trips[it]?.directionId }.filter { it >= 0 }
+
+    if (dirIds.isNotEmpty()) {
+        val hasDir0 = dirIds.contains(0)
+        val hasDir1 = dirIds.contains(1)
+        return !(hasDir0 && hasDir1)
+    }
+
+    // Fallback: heurística geométrica
+    val canonicalSeq   = gtfsData.tripStopSequence[canonicalTripId] ?: emptyList()
+    val canonicalStops = canonicalSeq.map { it.stopId }.toSet()
+    val canonicalCount = canonicalStops.size
+    val canonicalLast  = canonicalSeq.lastOrNull()?.stopId ?: ""
+
+    return !otherTripIds.any { tripId ->
+        val otherSeq   = gtfsData.tripStopSequence[tripId] ?: emptyList()
+        val otherStops = otherSeq.map { it.stopId }.toSet()
+        val otherCount = otherStops.size
+        val otherLast  = otherSeq.lastOrNull()?.stopId ?: ""
+        if (canonicalCount == 0 || otherCount.toDouble() / canonicalCount < 0.8) return@any false
+        val interCount = canonicalStops.intersect(otherStops).size
+        val maxCount   = maxOf(canonicalCount, otherCount)
+        if (maxCount == 0 || interCount.toDouble() / maxCount < 0.4) return@any false
+        otherLast != canonicalLast
+    }
+}
+
+private fun chainedStopIdSequence(
+    startTripId: String,
+    otherTripIds: List<String>,
+    gtfsData: GtfsData
+): List<String> {
+    var orderedIds = mutableListOf(startTripId)
+    val remaining = otherTripIds.toMutableList()
+
+    repeat(remaining.size) {
+        val lastStopId = (gtfsData.tripStopSequence[orderedIds.last()] ?: emptyList()).lastOrNull()?.stopId ?: ""
+        val idx = remaining.indexOfFirst {
+            (gtfsData.tripStopSequence[it] ?: emptyList()).firstOrNull()?.stopId == lastStopId
+        }
+        if (idx >= 0) { orderedIds.add(remaining[idx]); remaining.removeAt(idx) }
+    }
+
+    while (remaining.isNotEmpty()) {
+        val currentPoly = rawPolylineForTrip(orderedIds.last(), gtfsData)
+        val lastPt = currentPoly.lastOrNull() ?: break
+        var bestIdx = 0; var bestDist = Double.MAX_VALUE
+        for (i in remaining.indices) {
+            val firstPt = rawPolylineForTrip(remaining[i], gtfsData).firstOrNull() ?: continue
+            val d = haversine(lastPt.latitude, lastPt.longitude, firstPt.latitude, firstPt.longitude)
+            if (d < bestDist) { bestDist = d; bestIdx = i }
+        }
+        orderedIds.add(remaining[bestIdx]); remaining.removeAt(bestIdx)
+    }
+
+    val result = mutableListOf<String>()
+    for ((i, tripId) in orderedIds.withIndex()) {
+        val stops = (gtfsData.tripStopSequence[tripId] ?: emptyList()).map { it.stopId }
+        if (i > 0 && stops.isNotEmpty() && result.lastOrNull() == stops.first()) {
+            result.addAll(stops.drop(1))
+        } else {
+            result.addAll(stops)
+        }
+    }
+    return result
+}
+
+private fun chainedPolyline(
+    startTripId: String,
+    otherTripIds: List<String>,
+    gtfsData: GtfsData
+): List<com.google.android.gms.maps.model.LatLng> {
+    var orderedIds = mutableListOf(startTripId)
+    val remaining = otherTripIds.toMutableList()
+
+    repeat(remaining.size) {
+        val lastStopId = (gtfsData.tripStopSequence[orderedIds.last()] ?: emptyList()).lastOrNull()?.stopId ?: ""
+        val idx = remaining.indexOfFirst {
+            (gtfsData.tripStopSequence[it] ?: emptyList()).firstOrNull()?.stopId == lastStopId
+        }
+        if (idx >= 0) { orderedIds.add(remaining[idx]); remaining.removeAt(idx) }
+    }
+
+    while (remaining.isNotEmpty()) {
+        val currentPoly = rawPolylineForTrip(orderedIds.last(), gtfsData)
+        val lastPt = currentPoly.lastOrNull() ?: break
+        var bestIdx = 0; var bestDist = Double.MAX_VALUE
+        for (i in remaining.indices) {
+            val firstPt = rawPolylineForTrip(remaining[i], gtfsData).firstOrNull() ?: continue
+            val d = haversine(lastPt.latitude, lastPt.longitude, firstPt.latitude, firstPt.longitude)
+            if (d < bestDist) { bestDist = d; bestIdx = i }
+        }
+        orderedIds.add(remaining[bestIdx]); remaining.removeAt(bestIdx)
+    }
+
+    val result = mutableListOf<com.google.android.gms.maps.model.LatLng>()
+    for ((i, tripId) in orderedIds.withIndex()) {
+        val poly = rawPolylineForTrip(tripId, gtfsData).toMutableList()
+        if (i > 0 && poly.isNotEmpty()) {
+            val lastPt = result.lastOrNull()
+            if (lastPt != null) {
+                val d = haversine(lastPt.latitude, lastPt.longitude, poly[0].latitude, poly[0].longitude)
+                if (d <= 30) poly.removeAt(0)
+            }
+        }
+        result.addAll(poly)
+    }
+    return result
+}
+
+private fun rawPolylineForTrip(
+    tripId: String,
+    gtfsData: GtfsData
+): List<com.google.android.gms.maps.model.LatLng> {
+    val shapeId = gtfsData.trips[tripId]?.shapeId ?: ""
+    val shape = if (shapeId.isNotEmpty()) gtfsData.shapes[shapeId] else null
+    if (!shape.isNullOrEmpty() && shape.size > 1) return shape.map { it.toLatLng() }
+    return (gtfsData.tripStopSequence[tripId] ?: emptyList()).mapNotNull { ordered ->
+        gtfsData.stops[ordered.stopId]?.let { GeoPoint(it.lat, it.lon).toLatLng() }
+    }
+}
+
+private fun splitTripAtStop(
+    tripId: String,
+    selectedStopId: String,
+    gtfsData: GtfsData
+): Pair<List<com.google.android.gms.maps.model.LatLng>, List<com.google.android.gms.maps.model.LatLng>> {
+    val orderedStops = gtfsData.tripStopSequence[tripId] ?: emptyList()
+    val shapeId = gtfsData.trips[tripId]?.shapeId ?: ""
+    val shape = if (shapeId.isNotEmpty()) gtfsData.shapes[shapeId] else null
+    val selStop = gtfsData.stops[selectedStopId]
+    if (!shape.isNullOrEmpty() && shape.size > 1 && selStop != null) {
+        return splitShapeAtStop(shape.map { it.toLatLng() }, selStop.lat, selStop.lon)
+    }
+    return splitStopsAtSelected(orderedStops, selectedStopId, gtfsData)
+}
+
+private fun splitShapeAtStop(
+    shape: List<com.google.android.gms.maps.model.LatLng>,
+    selectedStopLat: Double,
+    selectedStopLon: Double
+): Pair<List<com.google.android.gms.maps.model.LatLng>, List<com.google.android.gms.maps.model.LatLng>> {
+    if (shape.size <= 1) return Pair(emptyList(), emptyList())
+    var minDist = Double.MAX_VALUE; var splitIdx = 0
+    for ((i, pt) in shape.withIndex()) {
+        val d = haversine(pt.latitude, pt.longitude, selectedStopLat, selectedStopLon)
+        if (d < minDist) { minDist = d; splitIdx = i }
+    }
+    val stopPt = com.google.android.gms.maps.model.LatLng(selectedStopLat, selectedStopLon)
+    val before = shape.subList(0, splitIdx + 1) + listOf(stopPt)
+    val after  = mutableListOf(stopPt)
+    if (splitIdx + 1 < shape.size) after.addAll(shape.subList(splitIdx + 1, shape.size))
+    return Pair(before, after)
+}
+
+private fun splitStopsAtSelected(
+    orderedStops: List<OrderedStop>,
+    selectedStopId: String,
+    gtfsData: GtfsData
+): Pair<List<com.google.android.gms.maps.model.LatLng>, List<com.google.android.gms.maps.model.LatLng>> {
+    val selectedIdx = orderedStops.indexOfFirst { it.stopId == selectedStopId }
+    if (selectedIdx < 0) {
+        return Pair(emptyList(), orderedStops.mapNotNull { gtfsData.stops[it.stopId]?.let { s -> GeoPoint(s.lat, s.lon).toLatLng() } })
+    }
+    val before = orderedStops.subList(0, selectedIdx + 1).mapNotNull { gtfsData.stops[it.stopId]?.let { s -> GeoPoint(s.lat, s.lon).toLatLng() } }
+    val after  = orderedStops.subList(selectedIdx, orderedStops.size).mapNotNull { gtfsData.stops[it.stopId]?.let { s -> GeoPoint(s.lat, s.lon).toLatLng() } }
+    return Pair(before, after)
 }
 
 // MARK: - Utilidad de lectura CSV

@@ -64,6 +64,7 @@ fun StopDetailContent(
     favoritesRepository: FavoritesRepository,
     navController: NavController,
     onClose: (() -> Unit)? = null,
+    onRouteSelected: ((routeShortName: String, routeColor: String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val version by dataRepository.version.collectAsState()
@@ -192,9 +193,13 @@ fun StopDetailContent(
                         arrival = arrival,
                         now = now,
                         onClick = {
-                            navController.navigate(
-                                "route_arrivals/${stop.id}/${distance}/${arrival.routeShortName}/${arrival.routeColor.ifEmpty { "000000" }}"
-                            )
+                            if (onRouteSelected != null) {
+                                onRouteSelected(arrival.routeShortName, arrival.routeColor)
+                            } else {
+                                navController.navigate(
+                                    "route_arrivals/${stop.id}/${distance}/${arrival.routeShortName}/${arrival.routeColor.ifEmpty { "000000" }}"
+                                )
+                            }
                         }
                     )
                     HorizontalDivider(modifier = Modifier.padding(start = 76.dp))
@@ -206,9 +211,13 @@ fun StopDetailContent(
                     arrival = arrival,
                     now = now,
                     onClick = {
-                        navController.navigate(
-                            "route_arrivals/${stop.id}/${distance}/${arrival.routeShortName}/${arrival.routeColor.ifEmpty { "000000" }}"
-                        )
+                        if (onRouteSelected != null) {
+                            onRouteSelected(arrival.routeShortName, arrival.routeColor)
+                        } else {
+                            navController.navigate(
+                                "route_arrivals/${stop.id}/${distance}/${arrival.routeShortName}/${arrival.routeColor.ifEmpty { "000000" }}"
+                            )
+                        }
                     }
                 )
                 HorizontalDivider(modifier = Modifier.padding(start = 76.dp))
