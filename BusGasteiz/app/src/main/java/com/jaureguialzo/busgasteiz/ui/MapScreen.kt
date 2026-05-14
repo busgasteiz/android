@@ -419,6 +419,23 @@ fun MapScreen(
                                                 )
                                             }
                                             selectedRoute = routeDisplay
+                                            // Centrar la parada en el área visible sobre el sheet.
+                                            // El sheet cubre el 55% inferior; desplazamos el centro
+                                            // hacia el sur un 27.5% del span para que la parada quede
+                                            // centrada en la mitad superior visible.
+                                            val bounds = cameraPositionState.projection
+                                                ?.visibleRegion?.latLngBounds
+                                            if (bounds != null) {
+                                                val latSpan = bounds.northeast.latitude - bounds.southwest.latitude
+                                                val adjustedLat = nearby.stop.lat - latSpan * 0.275
+                                                cameraPositionState.animate(
+                                                    update = CameraUpdateFactory.newLatLngZoom(
+                                                        LatLng(adjustedLat, nearby.stop.lon),
+                                                        cameraPositionState.position.zoom
+                                                    ),
+                                                    durationMs = 600
+                                                )
+                                            }
                                         }
                                     }
                                 }
