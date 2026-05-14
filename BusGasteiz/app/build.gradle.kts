@@ -18,8 +18,8 @@ android {
     defaultConfig {
         applicationId = "com.jaureguialzo.busgasteiz"
 
-        versionName = "1.0.6"
-        versionCode = 7
+        versionName = "1.0.7"
+        versionCode = 8
 
         minSdk = 26
         targetSdk = 36
