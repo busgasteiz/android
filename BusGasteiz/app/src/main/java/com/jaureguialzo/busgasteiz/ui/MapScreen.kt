@@ -291,6 +291,9 @@ fun MapScreen(
                 selectedRoute?.let { routeDisplay ->
                     if (routeDisplay.polylineBefore.isNotEmpty()) {
                         val greyColor = if (isDark) Color(0xFFA8A8A8) else Color(0xB3808080)
+                        // Reborde blanco
+                        Polyline(points = routeDisplay.polylineBefore, color = Color.White, width = 20f)
+                        // Línea gris encima
                         Polyline(points = routeDisplay.polylineBefore, color = greyColor, width = 12f)
                     }
                     if (routeDisplay.polylineAfter.isNotEmpty()) {
@@ -299,6 +302,9 @@ fun MapScreen(
                             val c = android.graphics.Color.parseColor("#$hex")
                             Color(c)
                         } catch (_: Exception) { Color(0xFF666666) }
+                        // Reborde blanco
+                        Polyline(points = routeDisplay.polylineAfter, color = Color.White, width = 20f)
+                        // Línea de color encima
                         Polyline(points = routeDisplay.polylineAfter, color = routeColor, width = 12f)
                     }
                 }
