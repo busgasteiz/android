@@ -162,7 +162,7 @@ fun AboutScreen(
                     name = "Autumn Rainbow – COLOURlovers",
                     license = "CC BY-NC-SA",
                     icon = Icons.Default.Palette,
-                    url = "http://www.colourlovers.com/palette/3240116/%E2%80%A2Autumn_Rainbow%E2%80%A2"
+                    url = "https://www.colourlovers.com/palette/3240116/%E2%80%A2Autumn_Rainbow%E2%80%A2"
                 )
                 HorizontalDivider()
             }
