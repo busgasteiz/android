@@ -13,7 +13,7 @@ val localProperties = Properties().apply {
 
 android {
     namespace = "com.jaureguialzo.busgasteiz"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.jaureguialzo.busgasteiz"
@@ -22,7 +22,7 @@ android {
         versionCode = 8
 
         minSdk = 26
-        targetSdk = 36
+        targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["MAPS_API_KEY"] = localProperties.getProperty("MAPS_API_KEY", "")
     }
